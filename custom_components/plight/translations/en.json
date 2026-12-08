@@ -1,0 +1,106 @@
+{
+  "config": {
+    "flow_title": "{name}",
+    "step": {
+      "user": {
+        "description": "Choose a P-Light lamp found by Home Assistant's Bluetooth. Close the P-light controller app on your phone first: the lamp accepts only one connection at a time.",
+        "data": {
+          "address": "Lamp",
+          "pin": "PIN"
+        },
+        "data_description": {
+          "pin": "8-digit PIN from the silver sticker or manual (factory default 12345678)."
+        }
+      },
+      "bluetooth_confirm": {
+        "description": "Set up the P-Light lamp {name}? Close the P-light controller app on your phone first.",
+        "data": {
+          "pin": "PIN"
+        },
+        "data_description": {
+          "pin": "8-digit PIN from the silver sticker or manual (factory default 12345678)."
+        }
+      },
+      "reauth_confirm": {
+        "title": "Re-enter the lamp PIN",
+        "description": "The lamp {name} rejected the stored PIN. It may have been changed in the P-light controller app. Close the phone app and enter the current PIN.",
+        "data": {
+          "pin": "PIN"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Could not connect to the lamp. Make sure it is powered, in range, and not connected to the phone app.",
+      "invalid_auth": "The lamp rejected the PIN.",
+      "invalid_pin": "The PIN must be 1 to 8 digits."
+    },
+    "abort": {
+      "already_configured": "This lamp is already configured.",
+      "reauth_successful": "The PIN was updated.",
+      "no_devices_found": "No P-Light lamps found. Make sure Bluetooth is working in Home Assistant and the lamp is powered and not connected to the phone app."
+    }
+  },
+  "entity": {
+    "light": {
+      "lamp": {
+        "state_attributes": {
+          "effect": {
+            "state": {
+              "off": "Manual",
+              "scene_1": "Scene 1",
+              "scene_2": "Scene 2",
+              "scene_3": "Scene 3",
+              "scene_4": "Scene 4",
+              "scene_5": "Scene 5",
+              "scene_6": "Scene 6",
+              "scene_7": "Scene 7",
+              "scene_8": "Scene 8",
+              "program_japanese": "Program: Japanese style",
+              "program_dutch": "Program: Dutch style",
+              "program_jungle": "Program: Jungle style",
+              "program_diy_1": "Program: DIY 1",
+              "program_diy_2": "Program: DIY 2",
+              "program_diy_3": "Program: DIY 3"
+            }
+          }
+        }
+      }
+    },
+    "number": {
+      "red": {
+        "name": "Red"
+      },
+      "green": {
+        "name": "Green"
+      },
+      "blue": {
+        "name": "Blue"
+      },
+      "white": {
+        "name": "White"
+      }
+    },
+    "select": {
+      "mode": {
+        "name": "Mode",
+        "state": {
+          "manual": "Manual",
+          "scene_1": "Scene 1",
+          "scene_2": "Scene 2",
+          "scene_3": "Scene 3",
+          "scene_4": "Scene 4",
+          "scene_5": "Scene 5",
+          "scene_6": "Scene 6",
+          "scene_7": "Scene 7",
+          "scene_8": "Scene 8",
+          "program_japanese": "Program: Japanese style",
+          "program_dutch": "Program: Dutch style",
+          "program_jungle": "Program: Jungle style",
+          "program_diy_1": "Program: DIY 1",
+          "program_diy_2": "Program: DIY 2",
+          "program_diy_3": "Program: DIY 3"
+        }
+      }
+    }
+  }
+}

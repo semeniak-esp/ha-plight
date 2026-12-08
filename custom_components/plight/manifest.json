@@ -1,0 +1,27 @@
+{
+  "domain": "plight",
+  "name": "P-Light Aquarium Lamp",
+  "bluetooth": [
+    {
+      "local_name": "PY4C*",
+      "connectable": true
+    },
+    {
+      "local_name": "PYLamp-4C*",
+      "connectable": true
+    }
+  ],
+  "codeowners": [
+    "@semeniak-esp"
+  ],
+  "config_flow": true,
+  "dependencies": [
+    "bluetooth_adapters"
+  ],
+  "documentation": "https://github.com/semeniak-esp/ha-plight",
+  "integration_type": "device",
+  "iot_class": "local_polling",
+  "issue_tracker": "https://github.com/semeniak-esp/ha-plight/issues",
+  "requirements": [],
+  "version": "0.1.1"
+}

@@ -1,0 +1,236 @@
+"""Tests for PLightDevice against a fake BLE client (no Home Assistant entities)."""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+from bleak.exc import BleakError
+
+from custom_components.plight import device as device_mod, protocol as p
+from custom_components.plight.device import PLightAuthError, PLightDevice
+
+PIN = p.DEFAULT_PIN
+
+
+class FakeClient:
+    """Answers auth and status queries the way the lamp does; applies colour frames."""
+
+    def __init__(self, pin: str = PIN) -> None:
+        self.is_connected = True
+        self.connects = 0
+        self.corrupt_next = False
+        self.pin = pin
+        self.rgbw = [0, 0, 100, 0]
+        self.written: list[bytes] = []
+        self._notify = None
+
+    async def start_notify(self, _uuid, callback) -> None:
+        self._notify = callback
+
+    async def write_gatt_char(self, _uuid, frame: bytes, response: bool = False) -> None:
+        self.written.append(frame)
+        await asyncio.sleep(0)  # let concurrent callers run, like a real radio round trip
+        if frame[:3] == bytes([p.GET, 0x06, p.Q_AUTH]):
+            ok = frame == p.auth(self.pin)
+            self._reply([p.GET, 0x06, p.R_AUTH, 1 if ok else 0, 0xFF, 0xFF, 0xFF, 0xFF])
+        elif frame == p.query_status():
+            self._reply([p.GET, 0x0A, p.R_STATUS, 1, 100, 0, 0, 0, *self.rgbw])
+        elif frame[2] == p.CMD_COLOR and frame[0] == p.SET:
+            self.rgbw[:3] = frame[3:6]
+
+    async def disconnect(self) -> None:
+        self.is_connected = False
+
+    def _reply(self, data: list[int]) -> None:
+        """Send a reply in the lamp's real layout: head len code ... checksum."""
+        frame = bytearray(data + [p.checksum(data)])
+        if self.corrupt_next:
+            self.corrupt_next = False
+            frame[-1] ^= 0xFF
+        self._notify(None, frame)
+
+
+@pytest.fixture
+def no_gap(monkeypatch):
+    monkeypatch.setattr(device_mod, "WRITE_GAP", 0)
+
+
+def _connect_to(client: FakeClient):
+    async def connect(*_args, **_kwargs):
+        client.is_connected = True
+        client.connects += 1
+        return client
+
+    return patch.object(device_mod, "establish_connection", AsyncMock(side_effect=connect))
+
+
+def _device() -> PLightDevice:
+    return PLightDevice(MagicMock(address="AA", name="PY4C-x"), PIN)
+
+
+async def test_poll_closes_the_link_it_opened(no_gap) -> None:
+    client = FakeClient()
+    dev = _device()
+    with _connect_to(client):
+        await dev.update()
+    assert not client.is_connected
+    assert dev._client is None
+    assert dev._idle_task is None
+
+
+async def test_command_link_lingers_then_idles_out(no_gap, monkeypatch) -> None:
+    monkeypatch.setattr(device_mod, "IDLE_DISCONNECT_SECONDS", 0.01)
+    client = FakeClient()
+    dev = _device()
+    with _connect_to(client):
+        await dev.send(p.power(True))
+        assert client.is_connected
+        assert isinstance(dev._idle_task, asyncio.Task)
+        await asyncio.sleep(0.05)
+    assert not client.is_connected
+    assert dev._idle_task.done()
+
+
+async def test_poll_reuses_and_keeps_a_command_link(no_gap) -> None:
+    client = FakeClient()
+    dev = _device()
+    with _connect_to(client):
+        await dev.send(p.power(True))
+        idle = dev._idle_task
+        await dev.update()
+    assert client.connects == 1
+    assert client.is_connected
+    assert dev._idle_task is idle and not idle.done()
+
+    await dev.disconnect()  # unload: cancels and awaits the idle task
+    assert idle.done()
+    assert not client.is_connected
+
+
+async def test_corrupted_status_is_ignored(no_gap, caplog) -> None:
+    client = FakeClient()
+    client.rgbw = [0, 0, 200, 0]  # 200 % cannot come from a real lamp
+    dev = _device()
+    with _connect_to(client), patch.object(device_mod, "REPLY_TIMEOUT", 0.05):
+        with pytest.raises(device_mod.PLightError):
+            await dev.update()
+    assert dev.status is None
+    assert "invalid_status" in caplog.text
+
+
+async def test_stale_disconnect_callback_keeps_current_client() -> None:
+    dev = PLightDevice(MagicMock(address="AA", name="PY4C-x"), PIN)
+    old, new = object(), object()
+    dev._client = new
+    dev._on_disconnected(old)
+    assert dev._client is new
+    dev._on_disconnected(new)
+    assert dev._client is None
+
+
+async def test_concurrent_builds_see_each_others_changes(no_gap) -> None:
+    client = FakeClient()
+    dev = PLightDevice(MagicMock(address="AA", name="PY4C-x"), PIN)
+    with _connect_to(client):
+        await dev.update()
+
+        def set_channel(i: int, v: int):
+            def build(s: p.Status) -> list[bytes]:
+                rgb = [s.red, s.green, s.blue]
+                rgb[i] = v
+                return [p.color(*rgb)]
+            return build
+
+        await asyncio.gather(dev.send(build=set_channel(0, 10)), dev.send(build=set_channel(1, 20)))
+    assert client.rgbw[:3] == [10, 20, 100]
+    await dev.disconnect()
+
+
+async def test_time_sync_uses_home_assistant_time(no_gap) -> None:
+    client = FakeClient()
+    dev = PLightDevice(MagicMock(address="AA", name="PY4C-x"), PIN)
+    fixed = datetime(2026, 3, 29, 3, 15, 42)
+    with _connect_to(client), patch.object(device_mod.dt_util, "now", return_value=fixed):
+        await dev.update()
+    assert client.written[0] == p.auth(PIN)
+    assert client.written[1] == p.sync_time(fixed)
+    await dev.disconnect()
+
+
+async def test_wrong_pin_raises_auth_error(no_gap) -> None:
+    client = FakeClient(pin="11112222")
+    dev = PLightDevice(MagicMock(address="AA", name="PY4C-x"), PIN)
+    with _connect_to(client), pytest.raises(PLightAuthError):
+        await dev.update()
+    assert not client.is_connected
+    await dev.disconnect()
+
+
+async def test_reply_with_bad_checksum_is_ignored(no_gap, caplog) -> None:
+    client = FakeClient()
+    client.corrupt_next = True  # the auth reply arrives garbled
+    dev = _device()
+    with _connect_to(client), patch.object(device_mod, "REPLY_TIMEOUT", 0.05):
+        with pytest.raises(device_mod.PLightError):
+            await dev.update()
+    assert "bad_checksum" in caplog.text
+
+
+async def test_build_queries_status_first_on_a_fresh_device(no_gap) -> None:
+    client = FakeClient()
+    dev = _device()
+    seen: list[p.Status] = []
+
+    def build(s: p.Status) -> list[bytes]:
+        seen.append(s)
+        return [p.color(1, 2, 3)]
+
+    with _connect_to(client):
+        await dev.send(build=build)
+    assert seen and seen[0].blue == 100  # built from the lamp's real state, not None
+    assert client.rgbw[:3] == [1, 2, 3]
+    await dev.disconnect()
+
+
+async def test_bluetooth_write_error_becomes_plight_error(no_gap) -> None:
+    client = FakeClient()
+    dev = _device()
+    with _connect_to(client):
+        await dev.update()
+
+        async def broken_write(*_args, **_kwargs):
+            raise BleakError("link lost")
+
+        client.write_gatt_char = broken_write
+        with pytest.raises(device_mod.PLightError, match="link lost"):
+            await dev.send(p.power(True))
+    assert dev._client is None
+
+
+async def test_disconnect_error_is_swallowed(no_gap) -> None:
+    client = FakeClient()
+    dev = _device()
+    with _connect_to(client):
+        await dev.send(p.power(True))
+
+    async def broken_disconnect():
+        raise BleakError("already gone")
+
+    client.disconnect = broken_disconnect
+    await dev.disconnect()
+    assert dev._client is None
+
+
+async def test_rejected_reply_is_kept_for_diagnostics(no_gap) -> None:
+    client = FakeClient()
+    client.corrupt_next = True
+    dev = _device()
+    with _connect_to(client), patch.object(device_mod, "REPLY_TIMEOUT", 0.05):
+        with pytest.raises(device_mod.PLightError):
+            await dev.update()
+    assert dev.last_rejected_reply["type"] == "bad_checksum"
+    assert dev.last_rejected_reply["raw"].startswith("bd 06 8a")
+    assert not dev.connected
