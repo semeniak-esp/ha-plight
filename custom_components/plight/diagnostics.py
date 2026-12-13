@@ -33,6 +33,7 @@ async def async_get_config_entry_diagnostics(
             "connected": device.connected,
             "last_time_sync": sync.isoformat() if sync else None,
             "last_rejected_reply": device.last_rejected_reply,
+            "services": device.last_services,
         },
         "coordinator": {
             "last_update_success": coordinator.last_update_success,

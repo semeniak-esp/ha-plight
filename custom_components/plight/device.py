@@ -50,6 +50,7 @@ class PLightDevice:
         self.status: p.Status | None = None
         # Shown in diagnostics to help debug protocol problems.
         self.last_rejected_reply: dict[str, str] | None = None
+        self.last_services: dict[str, list[str]] | None = None
 
     @property
     def connected(self) -> bool:
@@ -135,15 +136,23 @@ class PLightDevice:
         """Connect and authenticate if needed. Return True if a new link was opened."""
         if self._client and self._client.is_connected:
             return False
-        _LOGGER.debug("%s: connecting", self.name)
-        client = await establish_connection(
-            BleakClientWithServiceCache,
-            self._ble_device,
-            self.name,
-            disconnected_callback=self._on_disconnected,
-            ble_device_callback=lambda: self._ble_device,
-        )
-        self._client = client
+        client = await self._connect()
+        if client.services.get_characteristic(p.CHAR_UUID) is None:
+            # Usually a stale or half-read service cache (BlueZ or a Bluetooth proxy
+            # kept an incomplete list from an earlier connection). Re-read it once.
+            _LOGGER.warning(
+                "%s: control characteristic %s not found (lamp offers: %s); "
+                "clearing the Bluetooth service cache and reconnecting",
+                self.name, p.CHAR_UUID, self.last_services,
+            )
+            await client.clear_cache()
+            await self._disconnect()
+            client = await self._connect()
+            if client.services.get_characteristic(p.CHAR_UUID) is None:
+                raise PLightError(
+                    f"{self.name}: the lamp does not offer the control characteristic "
+                    f"{p.CHAR_UUID} (it offers: {self.last_services})"
+                )
         await client.start_notify(p.CHAR_UUID, self._on_notify)
         if not await self._request(p.auth(self._pin), "auth"):
             raise PLightAuthError(f"{self.name}: PIN rejected")
@@ -155,6 +164,25 @@ class PLightDevice:
             await asyncio.sleep(WRITE_GAP)
             self._last_time_sync = now
         return True
+
+    async def _connect(self) -> BleakClientWithServiceCache:
+        _LOGGER.debug("%s: connecting", self.name)
+        client = await establish_connection(
+            BleakClientWithServiceCache,
+            self._ble_device,
+            self.name,
+            disconnected_callback=self._on_disconnected,
+            ble_device_callback=lambda: self._ble_device,
+        )
+        self._client = client
+        # Kept for diagnostics: what the lamp offered on the latest connection.
+        self.last_services = {
+            service.uuid: [
+                f"{char.uuid} ({','.join(char.properties)})" for char in service.characteristics
+            ]
+            for service in client.services
+        }
+        return client
 
     async def _write(self, frame: bytes) -> None:
         assert self._client

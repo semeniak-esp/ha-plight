@@ -15,6 +15,43 @@ from custom_components.plight.device import PLightAuthError, PLightDevice
 PIN = p.DEFAULT_PIN
 
 
+class FakeChar:
+    def __init__(self, uuid: str) -> None:
+        self.uuid = uuid
+        self.properties = ["write-without-response", "notify"]
+
+
+class FakeService:
+    def __init__(self, uuid: str, chars: list[str]) -> None:
+        self.uuid = uuid
+        self.characteristics = [FakeChar(c) for c in chars]
+
+
+class FakeServices:
+    """Like BleakGATTServiceCollection: iterable, with get_characteristic."""
+
+    def __init__(self, services: list[FakeService]) -> None:
+        self._services = services
+
+    def __iter__(self):
+        return iter(self._services)
+
+    def get_characteristic(self, uuid: str):
+        for service in self._services:
+            for char in service.characteristics:
+                if char.uuid == uuid:
+                    return char
+        return None
+
+
+FULL_SERVICES = [
+    FakeService("00001800-0000-1000-8000-00805f9b34fb", ["00002a00-0000-1000-8000-00805f9b34fb"]),
+    FakeService(p.SERVICE_UUID, [p.CHAR_UUID]),
+]
+# What a stale cache looks like: the generic service only, the lamp's own one missing.
+STALE_SERVICES = FULL_SERVICES[:1]
+
+
 class FakeClient:
     """Answers auth and status queries the way the lamp does; applies colour frames."""
 
@@ -26,6 +63,15 @@ class FakeClient:
         self.rgbw = [0, 0, 100, 0]
         self.written: list[bytes] = []
         self._notify = None
+        self.services = FakeServices(FULL_SERVICES)
+        # Services each connect sees after the cache is cleared.
+        self.services_after_clear = FakeServices(FULL_SERVICES)
+        self.cache_cleared = 0
+
+    async def clear_cache(self) -> bool:
+        self.cache_cleared += 1
+        self.services = self.services_after_clear
+        return True
 
     async def start_notify(self, _uuid, callback) -> None:
         self._notify = callback
@@ -234,3 +280,30 @@ async def test_rejected_reply_is_kept_for_diagnostics(no_gap) -> None:
     assert dev.last_rejected_reply["type"] == "bad_checksum"
     assert dev.last_rejected_reply["raw"].startswith("bd 06 8a")
     assert not dev.connected
+
+
+async def test_missing_characteristic_clears_cache_and_reconnects(no_gap, caplog) -> None:
+    client = FakeClient()
+    client.services = FakeServices(STALE_SERVICES)
+    dev = _device()
+    with _connect_to(client):
+        status = await dev.update()
+    assert status.blue == 100
+    assert client.cache_cleared == 1
+    assert client.connects == 2
+    assert "clearing the Bluetooth service cache" in caplog.text
+    assert p.SERVICE_UUID in dev.last_services
+
+
+async def test_lamp_without_control_characteristic_fails_clearly(no_gap) -> None:
+    client = FakeClient()
+    client.services = FakeServices(STALE_SERVICES)
+    client.services_after_clear = FakeServices(STALE_SERVICES)
+    dev = _device()
+    with _connect_to(client):
+        with pytest.raises(device_mod.PLightError, match="does not offer the control characteristic"):
+            await dev.update()
+    assert client.cache_cleared == 1
+    assert not client.is_connected
+    assert dev._client is None
+    assert list(dev.last_services) == ["00001800-0000-1000-8000-00805f9b34fb"]

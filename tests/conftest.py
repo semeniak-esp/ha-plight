@@ -57,6 +57,7 @@ class FakeLamp:
         self.connected = False
         self.last_time_sync = None
         self.last_rejected_reply = None
+        self.last_services = None
 
     def set_ble_device(self, dev):
         self.ble_device = dev
