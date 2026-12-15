@@ -191,9 +191,13 @@ class PLightDevice:
         return client
 
     async def _write(self, frame: bytes) -> None:
-        assert self._client
+        # The link can drop between two writes (e.g. during WRITE_GAP), and
+        # _on_disconnected then clears self._client.
+        client = self._client
+        if client is None or not client.is_connected:
+            raise PLightError(f"{self.name}: Bluetooth connection lost")
         _LOGGER.debug("%s >> %s", self.name, frame.hex(" "))
-        await self._client.write_gatt_char(p.CHAR_UUID, frame, response=False)
+        await client.write_gatt_char(p.CHAR_UUID, frame, response=False)
 
     async def _request(self, frame: bytes, kind: str):
         fut = asyncio.get_running_loop().create_future()
@@ -204,6 +208,13 @@ class PLightDevice:
                 return await fut
         finally:
             self._waiters.pop(kind, None)
+            if not fut.done():
+                fut.cancel()
+            elif not fut.cancelled():
+                # If the write failed after a lost link already failed this
+                # future, mark its error as seen so asyncio doesn't log
+                # "Future exception was never retrieved".
+                fut.exception()
 
     def _resolve(self, kind: str, value) -> None:
         fut = self._waiters.get(kind)

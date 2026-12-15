@@ -73,6 +73,8 @@ class FakeClient:
         self.drop_on: str | None = None
         # Don't answer status queries (the request then waits).
         self.silent = False
+        # Drop the link right after this frame is written.
+        self.drop_after: bytes | None = None
         # When set, start_notify waits for it (a slow connection setup).
         self.notify_gate: asyncio.Event | None = None
 
@@ -93,6 +95,9 @@ class FakeClient:
 
     async def write_gatt_char(self, _uuid, frame: bytes, response: bool = False) -> None:
         self.written.append(frame)
+        if frame == self.drop_after:
+            self.drop()
+            return
         await asyncio.sleep(0)  # let concurrent callers run, like a real radio round trip
         if frame[:3] == bytes([p.GET, 0x06, p.Q_AUTH]):
             if self.drop_on == "auth":
@@ -431,3 +436,71 @@ async def test_connection_does_not_pass_deprecated_callback(no_gap) -> None:
     with _connect_to(client) as connect:
         await dev.update()
     assert "ble_device_callback" not in connect.call_args.kwargs
+
+
+async def test_link_lost_between_command_and_status_query(no_gap) -> None:
+    """Dropped after a command is written: a PLightError, not an AssertionError."""
+    client = FakeClient()
+    client.drop_after = p.power(True)
+    dev = _device()
+    with _connect_to(client):
+        with pytest.raises(device_mod.PLightError, match="connection lost"):
+            await dev.send(p.power(True))
+    assert p.query_status() not in client.written
+    assert dev._client is None
+    assert dev._waiters == {}
+
+
+async def test_link_lost_before_clock_sync(no_gap) -> None:
+    client = FakeClient()
+    dev = _device()
+
+    # Answer the PIN check, then drop before the clock-sync write.
+    original = client.write_gatt_char
+
+    async def write(uuid, frame, response=False):
+        if frame == p.auth(PIN):
+            client.written.append(frame)
+            client._reply([p.GET, 0x06, p.R_AUTH, 1, 0xFF, 0xFF, 0xFF, 0xFF])
+            client.drop()
+            return
+        await original(uuid, frame, response)
+
+    client.write_gatt_char = write
+    with _connect_to(client):
+        with pytest.raises(device_mod.PLightError, match="connection lost"):
+            await dev.update()
+    assert dev._client is None
+
+
+async def test_failed_write_leaves_no_unretrieved_future(no_gap) -> None:
+    """The lost-link error set on a waiting request is consumed, not leaked."""
+    client = FakeClient()
+    dev = _device()
+    with _connect_to(client):
+        await dev.update()
+        dev._client = client
+        client.is_connected = True
+        futures = []
+        real_create = asyncio.get_running_loop().create_future
+
+        def track():
+            fut = real_create()
+            futures.append(fut)
+            return fut
+
+        async def write(_uuid, frame, response=False):
+            # The link drops during the write: the callback fails the waiter,
+            # then the write itself errors.
+            client.drop()
+            raise BleakError("write failed")
+
+        client.write_gatt_char = write
+        with patch.object(asyncio.get_running_loop(), "create_future", track):
+            with pytest.raises(BleakError):
+                await dev._request(p.query_status(), "status")
+    assert len(futures) == 1
+    fut = futures[0]
+    assert fut.done()
+    # Retrieved: asyncio won't log "Future exception was never retrieved".
+    assert fut._log_traceback is False
