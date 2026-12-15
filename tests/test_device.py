@@ -67,6 +67,19 @@ class FakeClient:
         # Services each connect sees after the cache is cleared.
         self.services_after_clear = FakeServices(FULL_SERVICES)
         self.cache_cleared = 0
+        # Set by _connect_to: the device's disconnected_callback.
+        self.on_disconnect = None
+        # "auth" / "status": drop the link instead of answering that query.
+        self.drop_on: str | None = None
+        # Don't answer status queries (the request then waits).
+        self.silent = False
+        # When set, start_notify waits for it (a slow connection setup).
+        self.notify_gate: asyncio.Event | None = None
+
+    def drop(self) -> None:
+        """The lamp or the radio drops the link."""
+        self.is_connected = False
+        self.on_disconnect(self)
 
     async def clear_cache(self) -> bool:
         self.cache_cleared += 1
@@ -74,15 +87,25 @@ class FakeClient:
         return True
 
     async def start_notify(self, _uuid, callback) -> None:
+        if self.notify_gate is not None:
+            await self.notify_gate.wait()
         self._notify = callback
 
     async def write_gatt_char(self, _uuid, frame: bytes, response: bool = False) -> None:
         self.written.append(frame)
         await asyncio.sleep(0)  # let concurrent callers run, like a real radio round trip
         if frame[:3] == bytes([p.GET, 0x06, p.Q_AUTH]):
+            if self.drop_on == "auth":
+                self.drop()
+                return
             ok = frame == p.auth(self.pin)
             self._reply([p.GET, 0x06, p.R_AUTH, 1 if ok else 0, 0xFF, 0xFF, 0xFF, 0xFF])
         elif frame == p.query_status():
+            if self.drop_on == "status":
+                self.drop()
+                return
+            if self.silent:
+                return
             self._reply([p.GET, 0x0A, p.R_STATUS, 1, 100, 0, 0, 0, *self.rgbw])
         elif frame[2] == p.CMD_COLOR and frame[0] == p.SET:
             self.rgbw[:3] = frame[3:6]
@@ -105,7 +128,8 @@ def no_gap(monkeypatch):
 
 
 def _connect_to(client: FakeClient):
-    async def connect(*_args, **_kwargs):
+    async def connect(*_args, **kwargs):
+        client.on_disconnect = kwargs["disconnected_callback"]
         client.is_connected = True
         client.connects += 1
         return client
@@ -307,3 +331,103 @@ async def test_lamp_without_control_characteristic_fails_clearly(no_gap) -> None
     assert not client.is_connected
     assert dev._client is None
     assert list(dev.last_services) == ["00001800-0000-1000-8000-00805f9b34fb"]
+
+
+@pytest.mark.parametrize("query", ["auth", "status"])
+async def test_link_lost_mid_request_fails_at_once(no_gap, monkeypatch, query) -> None:
+    """A dropped link fails the waiting request now, not after REPLY_TIMEOUT."""
+    monkeypatch.setattr(device_mod, "REPLY_TIMEOUT", 30)
+    client = FakeClient()
+    client.drop_on = query
+    dev = _device()
+    with _connect_to(client):
+        async with asyncio.timeout(1):
+            with pytest.raises(device_mod.PLightError, match="connection lost"):
+                await dev.send(p.power(True))
+    assert dev._client is None
+    assert dev._waiters == {}
+    assert dev._idle_task is None
+
+
+async def test_reconnects_after_link_was_lost(no_gap) -> None:
+    client = FakeClient()
+    client.drop_on = "status"
+    dev = _device()
+    with _connect_to(client):
+        with pytest.raises(device_mod.PLightError):
+            await dev.update()
+        client.drop_on = None
+        status = await dev.update()
+    assert status.blue == 100
+    assert client.connects == 2
+    # Authenticated again on the new link.
+    assert client.written.count(p.auth(PIN)) == 2
+
+
+async def test_cancel_during_request_closes_the_link(no_gap) -> None:
+    client = FakeClient()
+    client.silent = True
+    dev = _device()
+    with _connect_to(client):
+        task = asyncio.create_task(dev.send(p.power(True)))
+        while p.query_status() not in client.written:
+            await asyncio.sleep(0)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    assert not client.is_connected
+    assert dev._client is None
+    assert dev._idle_task is None
+    assert not dev._lock.locked()
+
+
+async def test_cancel_during_connection_setup_leaves_no_client(no_gap) -> None:
+    client = FakeClient()
+    client.notify_gate = asyncio.Event()  # never set: setup hangs in start_notify
+    dev = _device()
+    with _connect_to(client):
+        task = asyncio.create_task(dev.update())
+        while not client.connects:
+            await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    assert not client.is_connected
+    assert dev._client is None
+
+
+async def test_unexpected_error_closes_the_link(no_gap) -> None:
+    client = FakeClient()
+    dev = _device()
+
+    def broken_build(_status):
+        raise ValueError("bug in a command builder")
+
+    with _connect_to(client):
+        with pytest.raises(ValueError):
+            await dev.send(build=broken_build)
+    assert not client.is_connected
+    assert dev._client is None
+    assert dev._idle_task is None
+
+
+async def test_disconnect_callback_of_old_link_fails_nothing(no_gap) -> None:
+    dev = _device()
+    current = object()
+    dev._client = current
+    fut = asyncio.get_running_loop().create_future()
+    dev._waiters["status"] = fut
+    dev._on_disconnected(object())
+    assert not fut.done()
+    assert dev._client is current
+    dev._on_disconnected(current)
+    assert isinstance(fut.exception(), device_mod.PLightError)
+
+
+async def test_connection_does_not_pass_deprecated_callback(no_gap) -> None:
+    client = FakeClient()
+    dev = _device()
+    with _connect_to(client) as connect:
+        await dev.update()
+    assert "ble_device_callback" not in connect.call_args.kwargs

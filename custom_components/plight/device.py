@@ -99,6 +99,7 @@ class PLightDevice:
         """
         async with self._lock:
             connected_here = False
+            succeeded = False
             try:
                 connected_here = await self._ensure_connected()
                 if build is not None:
@@ -109,12 +110,18 @@ class PLightDevice:
                     await self._write(frame)
                     await asyncio.sleep(WRITE_GAP)
                 status = await self._request(p.query_status(), "status")
+                succeeded = True
             except PLightError:
-                await self._disconnect()
                 raise
-            except (BleakError, TimeoutError, asyncio.TimeoutError) as err:
-                await self._disconnect()
+            except (BleakError, TimeoutError) as err:
                 raise PLightError(f"{self.name}: {err!r}") from err
+            finally:
+                if not succeeded:
+                    # Any failure, including cancellation (unload, shutdown, a
+                    # Home Assistant timeout), closes the link: a half-finished
+                    # transaction must not leave it open with no idle timer.
+                    # Shielded so a second cancel can't stop the disconnect.
+                    await asyncio.shield(self._disconnect())
             if linger:
                 self._schedule_idle_disconnect()
             elif connected_here:
@@ -172,7 +179,6 @@ class PLightDevice:
             self._ble_device,
             self.name,
             disconnected_callback=self._on_disconnected,
-            ble_device_callback=lambda: self._ble_device,
         )
         self._client = client
         # Kept for diagnostics: what the lamp offered on the latest connection.
@@ -224,11 +230,18 @@ class PLightDevice:
             }
 
     def _on_disconnected(self, client) -> None:
-        _LOGGER.debug("%s: disconnected", self.name)
         # BlueZ may report an old link's disconnect after a new one is up;
-        # only forget the client that actually went away.
-        if client is self._client:
-            self._client = None
+        # only react to the client that actually went away. Our own
+        # _disconnect() clears self._client first, so this runs only when the
+        # lamp or the radio dropped the link.
+        if client is not self._client:
+            return
+        _LOGGER.debug("%s: connection lost", self.name)
+        self._client = None
+        # Fail waiting requests now instead of after REPLY_TIMEOUT.
+        for fut in tuple(self._waiters.values()):
+            if not fut.done():
+                fut.set_exception(PLightError(f"{self.name}: Bluetooth connection lost"))
 
     def _schedule_idle_disconnect(self) -> None:
         """(Re)start the idle timer; the latest command resets it."""
