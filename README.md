@@ -42,6 +42,18 @@ File editor or SSH), run `unzip -o plight-<version>.zip` there (it unpacks into
 Then lamps are discovered automatically (Settings → Devices & services → Discovered), or add
 via **Add integration → P-Light Aquarium Lamp**. Close the phone app before adding.
 
+## Icon
+
+The integration ships its own icon in `custom_components/plight/brand/` (shown by
+Home Assistant 2026.3 and newer; older versions show a placeholder). The artwork was
+generated with Nano Banana (Google Gemini) and is kept in `tools/icon_source.jpg`.
+To rebuild the icon files from it:
+
+    python tools/finish_icon.py tools/icon_source.jpg custom_components/plight/brand --clear-white 195,247,829,308
+
+`tools/generate_icon_nano_banana.py` has the prompt and can generate new artwork
+with a Gemini API key.
+
 ## Troubleshooting
 
 Settings → Devices & services → P-Light → ⋮ → **Download diagnostics** gives the lamp's
