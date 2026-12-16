@@ -49,7 +49,7 @@ Home Assistant 2026.3 and newer; older versions show a placeholder). The artwork
 generated with Nano Banana (Google Gemini) and is kept in `tools/icon_source.jpg`.
 To rebuild the icon files from it:
 
-    python tools/finish_icon.py tools/icon_source.jpg custom_components/plight/brand --clear-white 195,247,829,308
+    python tools/finish_icon.py tools/icon_source.jpg custom_components/plight/brand
 
 `tools/generate_icon_nano_banana.py` has the prompt and can generate new artwork
 with a Gemini API key.

@@ -1,10 +1,10 @@
 """Turn generated icon artwork into Home Assistant brand icons.
 
-Removes the plain white background (flood-filled from the edges, so white
-inside the artwork stays), trims the empty border, pads to a square and saves
+Removes the plain background (flood-filled from the edges with the colour found
+there, so the same colour inside the artwork stays), trims the empty border, pads to a square and saves
 icon.png (256x256) and icon@2x.png (512x512) with transparency.
 
-    python tools/finish_icon.py tools/icon_candidates/candidate_1.png custom_components/plight/brand
+    python tools/finish_icon.py tools/icon_source.jpg custom_components/plight/brand
 
 White areas enclosed by the artwork (not reachable from the edges) can be made
 see-through too with --clear-white X0,Y0,X1,Y1 (source pixels, repeatable). Inside
@@ -20,23 +20,23 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFilter
 
-TOLERANCE = 40  # how far from pure white still counts as background
+TOLERANCE = 40  # how far from the edge colour still counts as background
 
 
-def remove_background(img: Image.Image) -> Image.Image:
+def remove_background(img: Image.Image, tolerance: int = TOLERANCE) -> Image.Image:
     img = img.convert("RGBA")
     w, h = img.size
-    # Flood-fill near-white from every edge pixel into a marker colour.
+    # Flood-fill the background from every edge pixel into a marker colour.
     marker = (255, 0, 255, 255)
     work = img.copy()
     for x in range(w):
         for y in (0, h - 1):
             if work.getpixel((x, y))[:3] != marker[:3]:
-                ImageDraw.floodfill(work, (x, y), marker, thresh=TOLERANCE)
+                ImageDraw.floodfill(work, (x, y), marker, thresh=tolerance)
     for y in range(h):
         for x in (0, w - 1):
             if work.getpixel((x, y))[:3] != marker[:3]:
-                ImageDraw.floodfill(work, (x, y), marker, thresh=TOLERANCE)
+                ImageDraw.floodfill(work, (x, y), marker, thresh=tolerance)
     mask = Image.new("L", (w, h), 255)
     px_w, px_m = work.load(), mask.load()
     for y in range(h):
@@ -72,10 +72,11 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("src", type=Path)
     ap.add_argument("out", type=Path)
+    ap.add_argument("--tolerance", type=int, default=TOLERANCE)
     ap.add_argument("--clear-white", action="append", default=[], metavar="X0,Y0,X1,Y1")
     args = ap.parse_args()
     src, out = args.src, args.out
-    img = remove_background(Image.open(src))
+    img = remove_background(Image.open(src), args.tolerance)
     for box in args.clear_white:
         white_to_alpha(img, tuple(int(v) for v in box.split(",")))
     img = img.crop(img.getbbox())
