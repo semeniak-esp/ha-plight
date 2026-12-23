@@ -105,6 +105,7 @@ automation:
           entity_id: light.aquarium_lamp
         data:
           effect: program_dutch
+          brightness_pct: 100
 
   - alias: "Aquarium: moonlight"
     triggers:
@@ -128,7 +129,8 @@ Replace `light.aquarium_lamp` with your lamp's entity ID.
   don't each need a new connection.
 - If a poll fails (for example while the phone app is connected), the last known state
   is kept. Entities become unavailable only after **3** failed polls in a row.
-- The lamp clock is synced every hour, in Home Assistant's time zone.
+- The lamp clock is synced every hour, and right after a daylight-saving change, in
+  Home Assistant's time zone.
 
 ## Troubleshooting
 

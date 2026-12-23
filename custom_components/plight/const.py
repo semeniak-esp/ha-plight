@@ -17,7 +17,7 @@ IDLE_DISCONNECT_SECONDS = 20
 # phone app holds the lamp's only connection) before marking entities unavailable.
 POLL_FAILURES_BEFORE_UNAVAILABLE = 3
 # Re-sync the lamp clock (used by its timer programs) at most this often.
-# Hourly keeps drift small and catches daylight-saving changes within an hour.
+# Hourly keeps drift small; a daylight-saving change triggers a sync at the next poll.
 TIME_SYNC_INTERVAL = timedelta(hours=1)
 
 # Select options: (option key, work mode, id)

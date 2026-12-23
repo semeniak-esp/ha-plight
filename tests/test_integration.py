@@ -440,3 +440,28 @@ async def test_discovery_with_lowercase_address_stores_upper_case(
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert result["data"][CONF_ADDRESS] == ADDRESS
     assert result["result"].unique_id == ADDRESS
+
+
+async def test_turn_on_after_the_phone_app_switched_the_lamp_off(
+    hass: HomeAssistant, lamp_patches
+) -> None:
+    await _setup(hass)
+    lamp = lamp_patches[-1]
+    lamp.status = replace(lamp.status, power=False)  # Home Assistant still thinks it is on
+    assert hass.states.get(LIGHT).state == STATE_ON
+
+    await hass.services.async_call(
+        "light", "turn_on", {"entity_id": LIGHT, "brightness_pct": 50}, blocking=True
+    )
+    assert lamp.sent[-2:] == [p.power(True), p.brightness(50)]
+    assert hass.states.get(LIGHT).state == STATE_ON
+
+
+async def test_non_ascii_digits_are_an_invalid_pin(hass: HomeAssistant, lamp_patches) -> None:
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_BLUETOOTH}, data=service_info()
+    )
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {CONF_PIN: "1234567²"})
+    assert result["errors"] == {"base": "invalid_pin"}
+    with pytest.raises(ValueError, match="PIN must be"):
+        p.auth("²")

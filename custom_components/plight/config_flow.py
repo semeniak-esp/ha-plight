@@ -32,7 +32,8 @@ def _title(name: str | None, address: str) -> str:
 
 
 def _pin_ok(pin: str) -> bool:
-    return pin.isdigit() and 1 <= len(pin) <= 8
+    # isascii: isdigit alone also accepts characters like "²".
+    return pin.isascii() and pin.isdigit() and 1 <= len(pin) <= 8
 
 
 class PLightConfigFlow(ConfigFlow, domain=DOMAIN):

@@ -71,25 +71,25 @@ class PLightLight(PLightEntity, LightEntity):
         return {"mode": self.coordinator.data.mode_name}
 
     async def async_turn_on(self, **kwargs: Any) -> None:
-        frames: list[bytes] = []
-        if not self.coordinator.data.power:
-            frames.append(p.power(True))
-        if ATTR_BRIGHTNESS in kwargs:
-            frames.append(p.brightness(max(1, _to_pct(kwargs[ATTR_BRIGHTNESS]))))
-        if ATTR_RGBW_COLOR in kwargs:
-            r, g, b, w = (_to_pct(v) for v in kwargs[ATTR_RGBW_COLOR])
-            # Setting channels switches the lamp to manual mode.
-            frames += [p.color(r, g, b), p.white(w)]
-        build = None
-        effect = kwargs.get(ATTR_EFFECT)
-        # A colour already switches to manual, so "off" with a colour needs nothing more.
-        if effect is not None and not (effect == EFFECT_OFF and ATTR_RGBW_COLOR in kwargs):
-            option = MODE_MANUAL if effect == EFFECT_OFF else effect
-            # Sent last, so a scene/program given together with a colour wins.
-            build = lambda s: mode_frames(option, s)  # noqa: E731
-        if not frames and build is None:
-            frames.append(p.power(True))
-        await self.coordinator.async_send(*frames, build=build)
+        def build(s: p.Status) -> list[bytes]:
+            """Built from the lamp's current status, which the phone app may have changed."""
+            frames: list[bytes] = []
+            if not s.power:
+                frames.append(p.power(True))
+            if ATTR_BRIGHTNESS in kwargs:
+                frames.append(p.brightness(max(1, _to_pct(kwargs[ATTR_BRIGHTNESS]))))
+            if ATTR_RGBW_COLOR in kwargs:
+                r, g, b, w = (_to_pct(v) for v in kwargs[ATTR_RGBW_COLOR])
+                # Setting channels switches the lamp to manual mode.
+                frames += [p.color(r, g, b), p.white(w)]
+            effect = kwargs.get(ATTR_EFFECT)
+            # A colour already switches to manual, so "off" with a colour needs nothing more.
+            if effect is not None and not (effect == EFFECT_OFF and ATTR_RGBW_COLOR in kwargs):
+                # Sent last, so a scene/program given together with a colour wins.
+                frames += mode_frames(MODE_MANUAL if effect == EFFECT_OFF else effect, s)
+            return frames or [p.power(True)]
+
+        await self.coordinator.async_send(build=build)
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         await self.coordinator.async_send(p.power(False))

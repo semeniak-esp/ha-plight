@@ -90,9 +90,9 @@ class PLightDevice:
     ) -> p.Status:
         """Send command frames, then return the refreshed status.
 
-        ``build`` is called while holding the lock with the latest known status, so
-        commands that depend on current channel values (e.g. change only red) don't
-        overwrite a change made by a concurrent call.
+        ``build`` is called while holding the lock with the lamp's current status, so
+        commands that depend on it (e.g. change only red) don't overwrite a change
+        made by a concurrent call or in the phone app.
 
         With ``linger`` the link stays open for IDLE_DISCONNECT_SECONDS, since user
         commands tend to come in bursts (dragging a slider, a scene, a script).
@@ -103,7 +103,9 @@ class PLightDevice:
             try:
                 connected_here = await self._ensure_connected()
                 if build is not None:
-                    if self.status is None:
+                    # While our link was down the phone app may have changed the lamp,
+                    # so the last known status can't be trusted after a new connection.
+                    if connected_here or self.status is None:
                         self.status = await self._request(p.query_status(), "status")
                     frames = (*frames, *build(self.status))
                 for frame in frames:
@@ -130,11 +132,13 @@ class PLightDevice:
 
     async def disconnect(self) -> None:
         """Close the link now and stop the idle timer (used on unload)."""
-        task, self._idle_task = self._idle_task, None
-        if task and task is not asyncio.current_task() and not task.done():
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
         async with self._lock:
+            # Holding the lock means the idle task is still waiting, never halfway
+            # through a disconnect that cancelling it would abort.
+            task, self._idle_task = self._idle_task, None
+            if task and not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
             await self._disconnect()
 
     # ---- internals --------------------------------------------------------
@@ -166,11 +170,19 @@ class PLightDevice:
         # Home Assistant's configured time zone, not the OS one (they differ in some
         # Docker/venv installs). The lamp clock has no time zone, so send local time.
         now = dt_util.now()
-        if self._last_time_sync is None or now - self._last_time_sync > TIME_SYNC_INTERVAL:
+        if self._time_sync_due(now):
             await self._write(p.sync_time(now))
             await asyncio.sleep(WRITE_GAP)
             self._last_time_sync = now
         return True
+
+    def _time_sync_due(self, now: datetime) -> bool:
+        last = self._last_time_sync
+        if last is None or now.utcoffset() != last.utcoffset():
+            return True  # never synced, or daylight saving / the time zone changed
+        # Subtracting datetimes that share a time zone compares wall clocks, which is
+        # wrong across a clock change; timestamps are real elapsed time.
+        return now.timestamp() - last.timestamp() > TIME_SYNC_INTERVAL.total_seconds()
 
     async def _connect(self) -> BleakClientWithServiceCache:
         _LOGGER.debug("%s: connecting", self.name)
@@ -273,7 +285,8 @@ class PLightDevice:
         if client and client.is_connected:
             try:
                 await client.disconnect()
-            except BleakError as err:
-                _LOGGER.debug("%s: disconnect error %s", self.name, err)
+            except (BleakError, TimeoutError) as err:
+                # Never let a failed disconnect replace the result of the command.
+                _LOGGER.debug("%s: disconnect error %r", self.name, err)
 
 

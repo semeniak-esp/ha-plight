@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime
 from unittest.mock import AsyncMock, MagicMock, patch
+from zoneinfo import ZoneInfo
 
 import pytest
 from bleak.exc import BleakError
@@ -504,3 +505,68 @@ async def test_failed_write_leaves_no_unretrieved_future(no_gap) -> None:
     assert fut.done()
     # Retrieved: asyncio won't log "Future exception was never retrieved".
     assert fut._log_traceback is False
+
+
+async def test_command_uses_status_read_after_connecting(no_gap) -> None:
+    """A change made in the phone app between polls must not be undone."""
+    client = FakeClient()
+    dev = _device()
+    with _connect_to(client):
+        await dev.update()
+        client.rgbw = [10, 80, 30, 0]  # the phone app
+        await dev.send(build=lambda s: [p.color(50, s.green, s.blue)])
+        assert client.rgbw == [50, 80, 30, 0]
+
+        # On a link that stayed open the status is current: no extra query.
+        client.written.clear()
+        await dev.send(build=lambda s: [p.color(60, s.green, s.blue)])
+    assert client.written == [p.color(60, 80, 30), p.query_status()]
+    await dev.disconnect()
+
+
+@pytest.mark.parametrize("error", [TimeoutError(), BleakError("boom")])
+async def test_failed_disconnect_keeps_the_result(no_gap, error) -> None:
+    client = FakeClient()
+    client.disconnect = AsyncMock(side_effect=error)
+    dev = _device()
+    with _connect_to(client):
+        status = await dev.update()
+    client.disconnect.assert_awaited_once()
+    assert status.blue == 100
+
+
+async def test_unload_does_not_abort_an_idle_disconnect(no_gap, monkeypatch) -> None:
+    monkeypatch.setattr(device_mod, "IDLE_DISCONNECT_SECONDS", 0)
+    client = FakeClient()
+    started = asyncio.Event()
+
+    async def slow_disconnect() -> None:
+        started.set()
+        await asyncio.sleep(0.02)
+        client.is_connected = False
+
+    client.disconnect = slow_disconnect
+    dev = _device()
+    with _connect_to(client):
+        await dev.send(p.power(True))
+        await started.wait()
+        await dev.disconnect()
+    assert not client.is_connected
+
+
+async def test_clock_syncs_hourly_and_when_the_utc_offset_changes(no_gap, monkeypatch) -> None:
+    tz = ZoneInfo("America/New_York")
+    start = datetime(2026, 11, 1, 1, 30, tzinfo=tz).timestamp()  # clocks go back at 02:00 EDT
+    client = FakeClient()
+    dev = _device()
+    synced = []
+    with _connect_to(client):
+        for minute in range(0, 121, 10):
+            now = datetime.fromtimestamp(start + minute * 60, tz)
+            monkeypatch.setattr(device_mod.dt_util, "now", lambda now=now: now)
+            client.written.clear()
+            await dev.update()
+            if p.sync_time(now) in client.written:
+                synced.append(minute)
+    # First connection, the change at 02:00, then more than an hour later.
+    assert synced == [0, 30, 100]

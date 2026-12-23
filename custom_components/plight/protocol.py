@@ -117,7 +117,7 @@ def change_pin(new_pin: str) -> bytes:
 
 
 def _pin_frame(head: int, code: int, pin: str) -> bytes:
-    if not pin.isdigit() or len(pin) > 8:
+    if not (pin.isascii() and pin.isdigit()) or len(pin) > 8:
         raise ValueError("PIN must be up to 8 digits")
     k = pin.ljust(8, "0")
     # "{6}{7} {4}{5} {2}{3} {0}{1}" then each pair parsed as hex
